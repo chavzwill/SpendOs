@@ -1,3 +1,4 @@
+const {TYPE,validateRecovery}=require('./supplier-recovery');
 const { isDeepStrictEqual } = require('node:util');
 const { getLatestVersion, insertEvent, setLatestVersion } = require('./store');
 const { factsFromEvent, allocationFactsFromEvent, insertFacts, insertAllocationFacts } = require('./facts');
@@ -32,6 +33,7 @@ function storedEvidenceMatches(row,event){
 
 function ingestEvent(db, event) {
   validateEvent(event);
+  if(event.type===TYPE)validateRecovery(event);
   // Acquire the write lock before checking identity/version; competing SQLite
   // writers cannot both observe an absent event and acknowledge conflicting data.
   db.exec('BEGIN IMMEDIATE');

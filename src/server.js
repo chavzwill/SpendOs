@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { openStore } = require('./store');
 const { ingestEvent } = require('./ingest');
+const {recoverySnapshot}=require('./supplier-recovery');
 const { managementSnapshot, supplierPriceHistory } = require('./analytics');
 const { runSavingsEngine } = require('./engine');
 const { upsertBudget, assessBudgets } = require('./budgets');
@@ -100,7 +101,8 @@ function systemStatus(tenantId) {
     lastReceivedAt: totals.last_received_at || null,
     lastOccurredAt: totals.last_occurred_at || null,
     lastEvent: last || null,
-    apiAuthenticationConfigured: Boolean(apiKey)
+    apiAuthenticationConfigured: Boolean(apiKey),
+    capabilities:['supplier.recovery.snapshot.v1']
   };
 }
 
@@ -189,6 +191,12 @@ const server = http.createServer((req, res) => {
   const systemStatusMatch = req.url.match(/^\/v1\/system\/status\?tenantId=([^&]+)$/);
   if (req.method === 'GET' && systemStatusMatch) {
     return send(res, 200, systemStatus(decodeURIComponent(systemStatusMatch[1])));
+  }
+
+  const recoveryMatch=req.url.match(/^\/v1\/suppliers\/recovery\?tenantId=([^&]+)$/);
+  if(req.method==='GET'&&recoveryMatch){
+    try{return send(res,200,recoverySnapshot(db,decodeURIComponent(recoveryMatch[1])));}
+    catch{return send(res,409,{error:'recovery_evidence_requires_review'});}
   }
 
   const opportunitiesListMatch = req.url.match(/^\/v1\/savings\/opportunities\?tenantId=([^&]+)$/);
