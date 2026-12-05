@@ -18,6 +18,9 @@ const port = Number(process.env.PORT || 4010);
 const apiKey = process.env.SPENDOS_API_KEY || '';
 const configuredTenantId = process.env.SPENDOS_TENANT_ID || 'total-tools';
 const production = process.env.NODE_ENV === 'production';
+if (production && (!process.env.SPENDOS_TENANT_ID || process.env.SPENDOS_TENANT_ID.trim() !== configuredTenantId || !configuredTenantId.trim())) {
+  throw new Error('Explicit SPENDOS_TENANT_ID is required when NODE_ENV=production');
+}
 if (production && !apiKey) {
   throw new Error('SPENDOS_API_KEY is required when NODE_ENV=production');
 }
@@ -41,6 +44,36 @@ function bearerAuthorized(req) {
 
 function managementAuthorized(req) {
   return bearerAuthorized(req) || Boolean(uiAuth.sessionFromRequest(req));
+}
+
+// All credentials on this installation are scoped to its configured tenant.
+function checkTenantQuery(rawUrl) {
+  const index=rawUrl.indexOf('?');
+  if(index<0) return 400;
+  const parts=rawUrl.slice(index+1).split('&');
+  const seen=new Set();
+  let tenant;
+  try {
+    for(const part of parts){
+      const eq=part.indexOf('=');
+      if(eq<1) return 400;
+      const key=decodeURIComponent(part.slice(0,eq));
+      const value=decodeURIComponent(part.slice(eq+1));
+      if(seen.has(key)) return 400;
+      seen.add(key);
+      if(key==='tenantId'){
+        // Existing route matchers use the literal tenantId key and decodeURIComponent.
+        if(part.slice(0,eq)!=='tenantId') return 400;
+        tenant=value;
+      }
+    }
+  } catch { return 400; }
+  return tenant===undefined||tenant==='' ? 400 : tenant===configuredTenantId ? 200 : 403;
+}
+
+function checkBodyTenant(input) {
+  return input && typeof input.tenantId==='string' && input.tenantId
+    ? (input.tenantId===configuredTenantId ? 200 : 403) : 400;
 }
 
 function parseSqliteUtc(value) {
@@ -127,6 +160,10 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const event = JSON.parse(body || '{}');
+        const tenantStatus=checkBodyTenant(event);
+        if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'Missing required field: tenantId'});
+        const idempotencyKey=req.headers['idempotency-key'];
+        if(idempotencyKey!==undefined && idempotencyKey!==event.id) return send(res,400,{error:'idempotency_key_mismatch'});
         const result = ingestEvent(db, event);
         const code = result.status === 'accepted' ? 202 :
           result.status === 'duplicate' ? 200 :
@@ -141,6 +178,13 @@ const server = http.createServer((req, res) => {
   }
 
   if (!managementAuthorized(req)) return send(res, 401, { error: 'unauthorized' });
+
+  // The budget create endpoint supplies tenant identity in its body; every other
+  // management API takes it in the query. Fail closed before any route handler.
+  if(req.url.startsWith('/v1/') && !(req.method==='POST' && req.url==='/v1/budgets')){
+    const tenantStatus=checkTenantQuery(req.url);
+    if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'invalid_tenant_query'});
+  }
 
   const systemStatusMatch = req.url.match(/^\/v1\/system\/status\?tenantId=([^&]+)$/);
   if (req.method === 'GET' && systemStatusMatch) {
@@ -291,6 +335,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const budget = JSON.parse(body || '{}');
+        const tenantStatus=checkBodyTenant(budget);
+        if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'Missing required field: tenantId'});
         upsertBudget(db, budget);
         send(res, 201, { status: 'saved' });
       } catch (error) {
