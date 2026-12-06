@@ -200,3 +200,9 @@ CREATE INDEX IF NOT EXISTS idx_savings_leakage_cases_status
   ON savings_leakage_cases(tenant_id,status,priority,last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_savings_leakage_case_events
   ON savings_leakage_case_events(case_id,created_at);
+
+CREATE TABLE IF NOT EXISTS qualified_budgets(
+ id INTEGER PRIMARY KEY,tenant_id TEXT NOT NULL,basis TEXT NOT NULL CHECK(basis IN ('acquisition','consumption','operating_expense')),
+ scope_type TEXT NOT NULL,scope_id TEXT NOT NULL,currency TEXT NOT NULL,period_start TEXT NOT NULL,period_end TEXT NOT NULL,
+ amount_cents INTEGER NOT NULL CHECK(amount_cents>=0),UNIQUE(tenant_id,basis,scope_type,scope_id,currency,period_start,period_end)
+);

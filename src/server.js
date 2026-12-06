@@ -3,9 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const { openStore } = require('./store');
 const { ingestEvent } = require('./ingest');
+const {recoverySnapshot}=require('./supplier-recovery');
+const {billSnapshot}=require('./operating-bills');
 const { managementSnapshot, supplierPriceHistory } = require('./analytics');
 const { runSavingsEngine } = require('./engine');
 const { upsertBudget, assessBudgets } = require('./budgets');
+const {saveBudget,assessQualified}=require('./qualified-budgets');
+const {expenseReview}=require('./expense-review');
 const { listOpportunities } = require('./savings');
 const { targetCostSummary, targetPortfolio, allocationCoverage, targetTrend } = require('./cost-economics');
 const { recordAction, verifyOpportunity, opportunityLifecycle, verifiedSavingsRollup } = require('./savings-lifecycle');
@@ -18,6 +22,9 @@ const port = Number(process.env.PORT || 4010);
 const apiKey = process.env.SPENDOS_API_KEY || '';
 const configuredTenantId = process.env.SPENDOS_TENANT_ID || 'total-tools';
 const production = process.env.NODE_ENV === 'production';
+if (production && (!process.env.SPENDOS_TENANT_ID || process.env.SPENDOS_TENANT_ID.trim() !== configuredTenantId || !configuredTenantId.trim())) {
+  throw new Error('Explicit SPENDOS_TENANT_ID is required when NODE_ENV=production');
+}
 if (production && !apiKey) {
   throw new Error('SPENDOS_API_KEY is required when NODE_ENV=production');
 }
@@ -41,6 +48,36 @@ function bearerAuthorized(req) {
 
 function managementAuthorized(req) {
   return bearerAuthorized(req) || Boolean(uiAuth.sessionFromRequest(req));
+}
+
+// All credentials on this installation are scoped to its configured tenant.
+function checkTenantQuery(rawUrl) {
+  const index=rawUrl.indexOf('?');
+  if(index<0) return 400;
+  const parts=rawUrl.slice(index+1).split('&');
+  const seen=new Set();
+  let tenant;
+  try {
+    for(const part of parts){
+      const eq=part.indexOf('=');
+      if(eq<1) return 400;
+      const key=decodeURIComponent(part.slice(0,eq));
+      const value=decodeURIComponent(part.slice(eq+1));
+      if(seen.has(key)) return 400;
+      seen.add(key);
+      if(key==='tenantId'){
+        // Existing route matchers use the literal tenantId key and decodeURIComponent.
+        if(part.slice(0,eq)!=='tenantId') return 400;
+        tenant=value;
+      }
+    }
+  } catch { return 400; }
+  return tenant===undefined||tenant==='' ? 400 : tenant===configuredTenantId ? 200 : 403;
+}
+
+function checkBodyTenant(input) {
+  return input && typeof input.tenantId==='string' && input.tenantId
+    ? (input.tenantId===configuredTenantId ? 200 : 403) : 400;
 }
 
 function parseSqliteUtc(value) {
@@ -67,7 +104,8 @@ function systemStatus(tenantId) {
     lastReceivedAt: totals.last_received_at || null,
     lastOccurredAt: totals.last_occurred_at || null,
     lastEvent: last || null,
-    apiAuthenticationConfigured: Boolean(apiKey)
+    apiAuthenticationConfigured: Boolean(apiKey),
+    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1','expense.review.v1','expense.bill.allocations.v1']
   };
 }
 
@@ -127,6 +165,10 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const event = JSON.parse(body || '{}');
+        const tenantStatus=checkBodyTenant(event);
+        if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'Missing required field: tenantId'});
+        const idempotencyKey=req.headers['idempotency-key'];
+        if(idempotencyKey!==undefined && idempotencyKey!==event.id) return send(res,400,{error:'idempotency_key_mismatch'});
         const result = ingestEvent(db, event);
         const code = result.status === 'accepted' ? 202 :
           result.status === 'duplicate' ? 200 :
@@ -142,9 +184,32 @@ const server = http.createServer((req, res) => {
 
   if (!managementAuthorized(req)) return send(res, 401, { error: 'unauthorized' });
 
+  // The budget create endpoint supplies tenant identity in its body; every other
+  // management API takes it in the query. Fail closed before any route handler.
+  if(req.url.startsWith('/v1/') && !(req.method==='POST' && req.url==='/v1/budgets')){
+    const tenantStatus=checkTenantQuery(req.url);
+    if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'invalid_tenant_query'});
+  }
+
   const systemStatusMatch = req.url.match(/^\/v1\/system\/status\?tenantId=([^&]+)$/);
   if (req.method === 'GET' && systemStatusMatch) {
     return send(res, 200, systemStatus(decodeURIComponent(systemStatusMatch[1])));
+  }
+
+  const expenseReviewMatch=req.url.match(/^\/v1\/expenses\/review\?tenantId=([^&]+)(?:&asOf=(\d{4}-\d{2}-\d{2}))?$/);
+  if(req.method==='GET'&&expenseReviewMatch){
+   try{return send(res,200,expenseReview(db,decodeURIComponent(expenseReviewMatch[1]),expenseReviewMatch[2]));}
+   catch(e){return send(res,e.statusCode||409,{error:e.statusCode?e.message:'expense_evidence_requires_review'});}
+  }
+  const billMatch=req.url.match(/^\/v1\/expenses\/bills\?tenantId=([^&]+)$/);
+  if(req.method==='GET'&&billMatch){
+   try{return send(res,200,billSnapshot(db,decodeURIComponent(billMatch[1])));}
+   catch{return send(res,409,{error:'bill_evidence_requires_review'});}
+  }
+  const recoveryMatch=req.url.match(/^\/v1\/suppliers\/recovery\?tenantId=([^&]+)$/);
+  if(req.method==='GET'&&recoveryMatch){
+    try{return send(res,200,recoverySnapshot(db,decodeURIComponent(recoveryMatch[1])));}
+    catch{return send(res,409,{error:'recovery_evidence_requires_review'});}
   }
 
   const opportunitiesListMatch = req.url.match(/^\/v1\/savings\/opportunities\?tenantId=([^&]+)$/);
@@ -152,6 +217,21 @@ const server = http.createServer((req, res) => {
     return send(res, 200, listOpportunities(db, decodeURIComponent(opportunitiesListMatch[1])));
   }
 
+  const qualifiedMatch=req.url.match(/^\/v1\/budgets\/qualified\?tenantId=([^&]+)(?:&asOf=(\d{4}-\d{2}-\d{2}))?$/);
+  if(req.method==='GET'&&qualifiedMatch){
+   try{return send(res,200,assessQualified(db,decodeURIComponent(qualifiedMatch[1]),qualifiedMatch[2]));}
+   catch(e){return send(res,e.statusCode||409,{error:e.statusCode?e.message:'budget_evidence_requires_review'});}
+  }
+  if(req.method==='POST'&&qualifiedMatch&&!qualifiedMatch[2]){
+   let body='',large=false;
+   req.on('data',chunk=>{if(large)return;if(Buffer.byteLength(body)+chunk.length>16384){large=true;body='';return;}body+=chunk;});
+   req.on('end',()=>{if(large)return send(res,413,{error:'budget_body_too_large'});
+    try{const input=JSON.parse(body||'{}');const tenant=decodeURIComponent(qualifiedMatch[1]);
+     if(input.tenantId!==tenant)return send(res,403,{error:'tenant_forbidden'});
+     saveBudget(db,tenant,input);return send(res,201,{status:'saved'});
+    }catch(e){return send(res,e.statusCode||400,{error:e.statusCode?e.message:'invalid_budget'});}
+   });return;
+  }
   const budgetStatusMatch = req.url.match(/^\/v1\/budgets\/status\?tenantId=([^&]+)$/);
   if (req.method === 'GET' && budgetStatusMatch) {
     return send(res, 200, assessBudgets(db, decodeURIComponent(budgetStatusMatch[1])));
@@ -291,6 +371,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const budget = JSON.parse(body || '{}');
+        const tenantStatus=checkBodyTenant(budget);
+        if(tenantStatus!==200) return send(res,tenantStatus,{error:tenantStatus===403?'tenant_forbidden':'Missing required field: tenantId'});
         upsertBudget(db, budget);
         send(res, 201, { status: 'saved' });
       } catch (error) {

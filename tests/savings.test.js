@@ -70,6 +70,7 @@ test('budget assessment reports exceeded department budget', () => {
   const result=runSavingsEngine(db,'total-tools',{asOf:'2026-09-24T12:00:00.000Z'});
   assert.equal(result.budgets[0].status,'exceeded');
   assert.equal(result.budgets[0].spent,600);
+  assert.equal(result.budgets[0].basis,'legacy_requested_only');
 });
 
 test('consumable variance flags abnormal quantity', () => {
