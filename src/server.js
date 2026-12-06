@@ -9,6 +9,7 @@ const { managementSnapshot, supplierPriceHistory } = require('./analytics');
 const { runSavingsEngine } = require('./engine');
 const { upsertBudget, assessBudgets } = require('./budgets');
 const {saveBudget,assessQualified}=require('./qualified-budgets');
+const {expenseReview}=require('./expense-review');
 const { listOpportunities } = require('./savings');
 const { targetCostSummary, targetPortfolio, allocationCoverage, targetTrend } = require('./cost-economics');
 const { recordAction, verifyOpportunity, opportunityLifecycle, verifiedSavingsRollup } = require('./savings-lifecycle');
@@ -104,7 +105,7 @@ function systemStatus(tenantId) {
     lastOccurredAt: totals.last_occurred_at || null,
     lastEvent: last || null,
     apiAuthenticationConfigured: Boolean(apiKey),
-    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1']
+    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1','expense.review.v1']
   };
 }
 
@@ -195,6 +196,11 @@ const server = http.createServer((req, res) => {
     return send(res, 200, systemStatus(decodeURIComponent(systemStatusMatch[1])));
   }
 
+  const expenseReviewMatch=req.url.match(/^\/v1\/expenses\/review\?tenantId=([^&]+)(?:&asOf=(\d{4}-\d{2}-\d{2}))?$/);
+  if(req.method==='GET'&&expenseReviewMatch){
+   try{return send(res,200,expenseReview(db,decodeURIComponent(expenseReviewMatch[1]),expenseReviewMatch[2]));}
+   catch(e){return send(res,e.statusCode||409,{error:e.statusCode?e.message:'expense_evidence_requires_review'});}
+  }
   const billMatch=req.url.match(/^\/v1\/expenses\/bills\?tenantId=([^&]+)$/);
   if(req.method==='GET'&&billMatch){
    try{return send(res,200,billSnapshot(db,decodeURIComponent(billMatch[1])));}

@@ -16,13 +16,15 @@ function detectPriceDrift(db, tenantId, { minPct = 5 } = {}) {
 
   const bySku = new Map();
   for (const row of rows) {
-    const key = row.sku;
+    if(!row.currency)continue;
+    const key = JSON.stringify([row.sku,row.supplier_id,row.currency]);
     if (!bySku.has(key)) bySku.set(key, []);
     bySku.get(key).push(row);
   }
 
   const opportunities = [];
-  for (const [sku, history] of bySku) {
+  for (const history of bySku.values()) {
+    const sku=history[0].sku;
     if (history.length < 2) continue;
     const latest = history[history.length - 1];
     const prior = history.slice(0, -1).filter(x => x.unit_amount > 0);
