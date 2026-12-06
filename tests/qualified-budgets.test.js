@@ -25,8 +25,27 @@ test('branch, category, vendor and currency scope; no evidence distinguished fro
  }finally{db.close();}});
 test('strict budget validation, overlapping periods, exact period revision and zero limit',()=>{const db=openStore(':memory:');try{
  const b={...budget,basis:'operating_expense'};
- for(const bad of [{basis:'all'},{scopeType:'department',scopeId:'D'},{amountCents:-1},{amountCents:1.5},{periodStart:'2026-02-30'},{currency:'JPY'},{scopeId:'other'}])assert.throws(()=>saveBudget(db,tenant,{...b,...bad}));
+ for(const bad of [{basis:'all'},{scopeType:'unknown',scopeId:'D'},{amountCents:-1},{amountCents:1.5},{periodStart:'2026-02-30'},{currency:'JPY'},{scopeId:'other'}])assert.throws(()=>saveBudget(db,tenant,{...b,...bad}));
  saveBudget(db,tenant,b);assert.throws(()=>saveBudget(db,tenant,{...b,periodStart:'2026-12-15'}),/Overlapping/);
  saveBudget(db,tenant,{...b,amountCents:0});assert.equal(db.prepare('SELECT COUNT(*) n FROM qualified_budgets').get().n,1);
  bill(db,'1',1,1,0);assert.equal(assessQualified(db,tenant,'2026-12-10').results[0].status,'exceeded');
+ }finally{db.close();}});
+
+test('department allocation budgets conserve expense, exclude tax/payments and disclose missing allocation evidence',()=>{const db=openStore(':memory:');try{
+ for(const [scopeType,scopeId] of [['company','all'],['location','1'],['department','1'],['department','2'],['department','3']])saveBudget(db,tenant,{...budget,basis:'operating_expense',scopeType,scopeId,amountCents:scopeId==='1'&&scopeType==='department'?50000:100000});
+ const payload={currency:'JMD',categoryCode:'5600',vendorId:'1',billDate:'2026-12-01',dueDate:'2026-12-20',expenseCents:100000,taxCents:15000,paidCents:0,status:'approved',allocations:[{departmentId:'1',amountCents:60000},{departmentId:'2',amountCents:40000}]};
+ bill(db,'1',1,100000,0,{payload});
+ bill(db,'1',2,100000,115000,{payload:{...payload,paidCents:115000,status:'paid'}});
+ bill(db,'2',1,10000,0);
+ const rows=Object.fromEntries(assessQualified(db,tenant,'2026-12-10').results.map(r=>[r.scopeType+':'+r.scopeId,r]));
+ assert.equal(rows['company:all'].spentCents,110000);assert.equal(rows['location:1'].spentCents,110000);
+ assert.equal(rows['department:1'].spentCents,60000);assert.equal(rows['department:1'].status,'exceeded');
+ assert.equal(rows['department:2'].spentCents,40000);assert.equal(rows['department:2'].status,'allocation_incomplete');
+ assert.equal(rows['department:3'].spentCents,0);assert.equal(rows['department:3'].status,'allocation_incomplete');
+ assert.equal(rows['department:2'].unallocatedCompanyExpenseCents,10000);
+ assert.equal(bill(db,'1',3,100000,115000,{payload:{...payload,paidCents:115000,status:'paid',allocations:[{departmentId:'1',amountCents:100000}]}}).status,'conflict');
+ assert.equal(bill(db,'1',4,100000,0,{payload}).status,'conflict');
+ for(const allocations of [[],[{departmentId:'1',amountCents:99999}],[{departmentId:'1',amountCents:50000},{departmentId:'1',amountCents:50000}],[{departmentId:'1',amountCents:100001}]]){
+  assert.throws(()=>bill(db,'3',1,100000,0,{payload:{...payload,allocations}}),/Invalid bill evidence/);
+ }
  }finally{db.close();}});

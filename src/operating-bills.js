@@ -11,7 +11,16 @@ function validateBill(event){
  const total=p.expenseCents+p.taxCents;
  if(!Number.isSafeInteger(total)||total<=0||p.expenseCents<=0||p.paidCents>total||p.dueDate<p.billDate||
  p.status!==(p.paidCents===total?'paid':p.paidCents?'part_paid':'approved'))invalid();
- if(Object.keys(p).some(k=>!['currency','categoryCode','vendorId','status','billDate','dueDate','expenseCents','taxCents','paidCents'].includes(k)))invalid();
+ if(Object.keys(p).some(k=>!['currency','categoryCode','vendorId','status','billDate','dueDate','expenseCents','taxCents','paidCents','allocations'].includes(k)))invalid();
+ if(Object.hasOwn(p,'allocations')){
+  if(!Array.isArray(p.allocations)||p.allocations.length<1||p.allocations.length>100)invalid();
+  let sum=0n;const ids=new Set();
+  for(const a of p.allocations){
+   if(!a||typeof a.departmentId!=='string'||!/^[1-9]\d{0,15}$/.test(a.departmentId)||!Number.isSafeInteger(Number(a.departmentId))||ids.has(a.departmentId)||!Number.isSafeInteger(a.amountCents)||a.amountCents<=0||Object.keys(a).some(k=>!['departmentId','amountCents'].includes(k)))invalid();
+   ids.add(a.departmentId);sum+=BigInt(a.amountCents);
+  }
+  if(sum!==BigInt(p.expenseCents))invalid();
+ }
 }
 function billSnapshot(db,tenant){
  const rows=db.prepare(`SELECT e.source_record_id,e.source_version,e.location_id,e.payload_json FROM spend_events e JOIN source_versions v
@@ -26,4 +35,11 @@ function billSnapshot(db,tenant){
  });
  return {tenantId:tenant,evidenceState:bills.length?'received':'waiting_for_evidence',currencies:[...sums.values()],bills};
 }
-module.exports={TYPE,validateBill,billSnapshot};
+function billRevisionMatches(previous,event){
+ const old=JSON.parse(previous.payload_json),next=event.payload;
+ if(previous.location_id!==event.locationId||next.paidCents<old.paidCents)return false;
+ for(const k of ['currency','categoryCode','vendorId','billDate','dueDate','expenseCents','taxCents'])if(old[k]!==next[k])return false;
+ const canonical=p=>JSON.stringify((p.allocations||[]).map(a=>[a.departmentId,a.amountCents]).sort((a,b)=>a[0].localeCompare(b[0])));
+ return canonical(old)===canonical(next);
+}
+module.exports={TYPE,validateBill,billSnapshot,billRevisionMatches};

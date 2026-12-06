@@ -105,7 +105,7 @@ function systemStatus(tenantId) {
     lastOccurredAt: totals.last_occurred_at || null,
     lastEvent: last || null,
     apiAuthenticationConfigured: Boolean(apiKey),
-    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1','expense.review.v1']
+    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1','expense.review.v1','expense.bill.allocations.v1']
   };
 }
 

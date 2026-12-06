@@ -1,5 +1,5 @@
 const {TYPE,validateRecovery}=require('./supplier-recovery');
-const {TYPE:BILL_TYPE,validateBill}=require('./operating-bills');
+const {TYPE:BILL_TYPE,validateBill,billRevisionMatches}=require('./operating-bills');
 const { isDeepStrictEqual } = require('node:util');
 const { getLatestVersion, insertEvent, setLatestVersion } = require('./store');
 const { factsFromEvent, allocationFactsFromEvent, insertFacts, insertAllocationFacts } = require('./facts');
@@ -48,6 +48,7 @@ function ingestEvent(db, event) {
     if(existing && !storedEvidenceMatches(existing,event)) status='conflict';
     else if(latest && version<latestVersion) status='stale';
     else if(latest && version===latestVersion) status=existing && event.id===latest.latest_event_id?'duplicate':'conflict';
+    else if(latest&&event.type===BILL_TYPE&&!billRevisionMatches(db.prepare('SELECT * FROM spend_events WHERE id=?').get(latest.latest_event_id),event)) status='conflict';
     else if(existing) status='conflict'; // inconsistent source version index; fail closed
     else {
       insertEvent(db,event);
