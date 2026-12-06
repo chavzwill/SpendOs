@@ -8,6 +8,7 @@ const {billSnapshot}=require('./operating-bills');
 const { managementSnapshot, supplierPriceHistory } = require('./analytics');
 const { runSavingsEngine } = require('./engine');
 const { upsertBudget, assessBudgets } = require('./budgets');
+const {saveBudget,assessQualified}=require('./qualified-budgets');
 const { listOpportunities } = require('./savings');
 const { targetCostSummary, targetPortfolio, allocationCoverage, targetTrend } = require('./cost-economics');
 const { recordAction, verifyOpportunity, opportunityLifecycle, verifiedSavingsRollup } = require('./savings-lifecycle');
@@ -103,7 +104,7 @@ function systemStatus(tenantId) {
     lastOccurredAt: totals.last_occurred_at || null,
     lastEvent: last || null,
     apiAuthenticationConfigured: Boolean(apiKey),
-    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1']
+    capabilities:['supplier.recovery.snapshot.v1','expense.bill.snapshot.v1','budget.explicit_basis.v1']
   };
 }
 
@@ -210,6 +211,21 @@ const server = http.createServer((req, res) => {
     return send(res, 200, listOpportunities(db, decodeURIComponent(opportunitiesListMatch[1])));
   }
 
+  const qualifiedMatch=req.url.match(/^\/v1\/budgets\/qualified\?tenantId=([^&]+)(?:&asOf=(\d{4}-\d{2}-\d{2}))?$/);
+  if(req.method==='GET'&&qualifiedMatch){
+   try{return send(res,200,assessQualified(db,decodeURIComponent(qualifiedMatch[1]),qualifiedMatch[2]));}
+   catch(e){return send(res,e.statusCode||409,{error:e.statusCode?e.message:'budget_evidence_requires_review'});}
+  }
+  if(req.method==='POST'&&qualifiedMatch&&!qualifiedMatch[2]){
+   let body='',large=false;
+   req.on('data',chunk=>{if(large)return;if(Buffer.byteLength(body)+chunk.length>16384){large=true;body='';return;}body+=chunk;});
+   req.on('end',()=>{if(large)return send(res,413,{error:'budget_body_too_large'});
+    try{const input=JSON.parse(body||'{}');const tenant=decodeURIComponent(qualifiedMatch[1]);
+     if(input.tenantId!==tenant)return send(res,403,{error:'tenant_forbidden'});
+     saveBudget(db,tenant,input);return send(res,201,{status:'saved'});
+    }catch(e){return send(res,e.statusCode||400,{error:e.statusCode?e.message:'invalid_budget'});}
+   });return;
+  }
   const budgetStatusMatch = req.url.match(/^\/v1\/budgets\/status\?tenantId=([^&]+)$/);
   if (req.method === 'GET' && budgetStatusMatch) {
     return send(res, 200, assessBudgets(db, decodeURIComponent(budgetStatusMatch[1])));

@@ -28,9 +28,9 @@ test('bearer cannot submit evidence for another buyer; wrong idempotency key den
  assert.equal(db.prepare('SELECT COUNT(*) n FROM spend_events').get().n,0);
 });
 test('all management read and mutation routes reject cross-tenant credentials',async()=>{
- const reads=['system/status','management/dashboard','savings/opportunities','budgets/status','suppliers/prices','savings/opportunities/1','savings/leakage/cases/1','savings/leakage','savings/attention','savings/targets/performance','savings/verified-rollup','costs/trend','costs/portfolio','costs/coverage','costs/target'];
+ const reads=['system/status','management/dashboard','savings/opportunities','budgets/status','budgets/qualified','suppliers/prices','savings/opportunities/1','savings/leakage/cases/1','savings/leakage','savings/attention','savings/targets/performance','savings/verified-rollup','costs/trend','costs/portfolio','costs/coverage','costs/target'];
  for(const route of reads)assert.equal((await fetch(base+'/v1/'+route+'?tenantId=buyer-b',{headers:auth})).status,403,route);
- const writes=['savings/opportunities/1/actions','savings/opportunities/1/verify','savings/leakage/cases/1/state','savings/leakage/cases/1/verify','savings/leakage/cases','savings/targets','savings/run'];
+ const writes=['budgets/qualified','savings/opportunities/1/actions','savings/opportunities/1/verify','savings/leakage/cases/1/state','savings/leakage/cases/1/verify','savings/leakage/cases','savings/targets','savings/run'];
  for(const route of writes)assert.equal((await post('/v1/'+route+'?tenantId=buyer-b',{})).status,403,route);
  assert.equal((await post('/v1/budgets',{tenantId:'buyer-b'})).status,403);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM budgets').get().n,0);

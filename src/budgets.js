@@ -29,8 +29,8 @@ function assessBudgets(db, tenantId, asOf = new Date().toISOString()) {
   for (const budget of budgets) {
     let sql = `SELECT COALESCE(SUM(f.amount),0) spent FROM spend_facts f
       WHERE f.tenant_id=? AND f.currency=? AND f.occurred_at>=? AND f.occurred_at<=?
-        AND ${latestFactClause()}`;
-    const args = [tenantId,budget.currency,budget.period_start,budget.period_end];
+        AND f.state='requested' AND f.occurred_at<=? AND ${latestFactClause()}`;
+    const args = [tenantId,budget.currency,budget.period_start,budget.period_end,asOf];
     if (budget.scope_type === 'department') { sql += ' AND f.department_id=?'; args.push(budget.scope_id); }
     if (budget.scope_type === 'location') { sql += ' AND f.location_id=?'; args.push(budget.scope_id); }
     if (budget.scope_type === 'supplier') { sql += ' AND f.supplier_id=?'; args.push(budget.scope_id); }
@@ -39,6 +39,8 @@ function assessBudgets(db, tenantId, asOf = new Date().toISOString()) {
     const utilization = Number(budget.amount) > 0 ? spent / Number(budget.amount) : 1;
     results.push({
       id: budget.id,
+      basis:'legacy_requested_only',
+      requiresReview:true,
       scopeType: budget.scope_type,
       scopeId: budget.scope_id,
       currency: budget.currency,
