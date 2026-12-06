@@ -32,3 +32,12 @@ test('threshold boundary, year rollover and no alert on stable or lower cost',()
  bill(db,5,'2026-12',1);assert.equal(expenseReview(db,tenant,'2027-01-01').signals[0].increaseBps,2000);
  assert.throws(()=>expenseReview(db,tenant,'2026-02-30'),/Invalid/);
  }finally{db.close();}});
+
+test('supplier price drift compares only same SKU, supplier and currency',()=>{const db=openStore(':memory:');try{
+ const {detectPriceDrift}=require('../src/opportunities');
+ const event=(id,supplierId,currency,unitCost,day)=>({id,type:'purchase.requested',tenantId:tenant,source:'mypos',sourceRecordId:id,sourceVersion:1,occurredAt:'2026-11-'+day+'T00:00:00.000Z',payload:{currency,supplierId,items:[{sku:'X',quantity:1,unitCost,lineTotal:unitCost}]}});
+ ingestEvent(db,event('a','S1','USD',10,'01'));ingestEvent(db,event('b','S1','JMD',1500,'02'));ingestEvent(db,event('c','S2','JMD',2000,'03'));
+ assert.equal(detectPriceDrift(db,tenant).length,0);
+ ingestEvent(db,event('d','S1','JMD',1800,'04'));
+ const rows=detectPriceDrift(db,tenant);assert.equal(rows.length,1);assert.equal(rows[0].supplierId,'S1');assert.equal(rows[0].currency,'JMD');assert.equal(rows[0].baselineUnitAmount,1500);assert.equal(rows[0].latestUnitAmount,1800);
+ }finally{db.close();}});
